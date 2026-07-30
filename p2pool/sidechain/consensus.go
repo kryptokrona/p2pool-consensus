@@ -6,6 +6,7 @@ import (
 
 	"git.gammaspectra.live/P2Pool/consensus/v5/monero"
 	"git.gammaspectra.live/P2Pool/consensus/v5/monero/crypto"
+	"git.gammaspectra.live/P2Pool/consensus/v5/monero/cryptonight"
 	"git.gammaspectra.live/P2Pool/consensus/v5/monero/randomx"
 	p2pooltypes "git.gammaspectra.live/P2Pool/consensus/v5/p2pool/types"
 	"git.gammaspectra.live/P2Pool/consensus/v5/types"
@@ -350,15 +351,14 @@ func (c *Consensus) SeedNodes() []string {
 	return nil
 }
 
-func (c *Consensus) InitHasher(n int, flags ...randomx.Flag) error {
+// InitHasher initializes the proof-of-work hasher. For XKR this is always the
+// stateless CryptoNight-Turtle-Lite-v2 hasher; the RandomX-specific n / flags
+// arguments are retained for API compatibility but ignored.
+func (c *Consensus) InitHasher(_ int, _ ...randomx.Flag) error {
 	if c.hasher != nil {
 		c.hasher.Close()
 	}
-	var err error
-	c.hasher, err = randomx.NewRandomX(n, flags...)
-	if err != nil {
-		return err
-	}
+	c.hasher = &turtleHasher{}
 	return nil
 }
 
@@ -397,12 +397,39 @@ func (c *Consensus) GetHasher() randomx.Hasher {
 	return c.hasher
 }
 
+// knownConsensuses carry Monero-inherited hardcoded IDs that the C++ p2pool
+// fork also hardcodes (side_chain.cpp), so the well-known XKR sidechains keep
+// their legacy IDs rather than a CN-Turtle-derived one.
+var knownConsensuses = []*Consensus{ConsensusDefault, ConsensusMini, ConsensusNano}
+
+// sameChainConfig reports whether two consensus configs describe the same
+// sidechain, comparing exactly the fields the C++ fork serializes into the
+// consensus-ID buffer (Extra is intentionally excluded — see CalculateId).
+func (c *Consensus) sameChainConfig(o *Consensus) bool {
+	return c.NetworkType == o.NetworkType &&
+		c.PoolName == o.PoolName &&
+		c.PoolPassword == o.PoolPassword &&
+		c.TargetBlockTime == o.TargetBlockTime &&
+		c.MinimumDifficulty == o.MinimumDifficulty &&
+		c.ChainWindowSize == o.ChainWindowSize &&
+		c.UnclePenalty == o.UnclePenalty
+}
+
 func (c *Consensus) CalculateId() types.Hash {
-	var buf []byte
-	if c.Extra != "" {
-		buf = append(buf, c.Extra...)
-		buf = append(buf, 0)
+	// Well-known chains use their hardcoded (legacy) IDs, matching the C++ fork.
+	for _, known := range knownConsensuses {
+		if c.sameChainConfig(known) {
+			return known.Id
+		}
 	}
+
+	// Custom sidechain: derive the ID with CryptoNight-Turtle over the
+	// serialized parameters, byte-for-byte matching side_chain.cpp's
+	// xkr_cn_turtle_pow(buf, ...) (Monero used RandomX's ConsensusHash here).
+	// NB: no Extra field and no hardfork prefix — the C++ buffer is exactly
+	// networkType\0 poolName\0 poolPassword\0 targetBlockTime\0 minDifficulty\0
+	// chainWindowSize\0 unclePenalty\0.
+	var buf []byte
 	buf = append(buf, c.NetworkType.String()...)
 	buf = append(buf, 0)
 	buf = append(buf, c.PoolName...)
@@ -418,7 +445,7 @@ func (c *Consensus) CalculateId() types.Hash {
 	buf = append(buf, strconv.FormatUint(c.UnclePenalty, 10)...)
 	buf = append(buf, 0)
 
-	return randomx.ConsensusHash(buf)
+	return cryptonight.SumTurtle(buf, false)
 }
 
 // ApplyUnclePenalty Applies UnclePenalty efficiently

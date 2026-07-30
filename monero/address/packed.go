@@ -74,14 +74,13 @@ func (p *PackedAddress) ToAddress(typeNetwork uint8, err ...error) *Address {
 }
 
 func (p PackedAddress) ToBase58(typeNetwork uint8, err ...error) []byte {
-	var nice [69]byte
-	nice[0] = typeNetwork
-	copy(nice[1:], p[PackedAddressSpend][:])
-	copy(nice[1+curve25519.PublicKeySize:], p[PackedAddressView][:])
-	sum := checksumHash(nice[:65])
+	// typeNetwork is ignored: XKR uses a single fixed base58 prefix (default
+	// SEKR) on every network.
+	prefix := PrefixDefault
+	sum := checksumHash(checksumPreimage(prefix, p.SpendPublicKey(), p.ViewPublicKey()))
 
-	buf := make([]byte, 0, 95)
-	return base58.EncodeMoneroBase58PreAllocated(buf, []byte{typeNetwork}, p[PackedAddressSpend][:], p[PackedAddressView][:], sum[:])
+	buf := make([]byte, 0, 99)
+	return base58.EncodeMoneroBase58PreAllocated(buf, encodePrefix(prefix), p[PackedAddressSpend][:], p[PackedAddressView][:], sum[:])
 }
 
 // Valid check that points can be decoded

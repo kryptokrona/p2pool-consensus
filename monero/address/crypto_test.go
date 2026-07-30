@@ -161,7 +161,9 @@ func TestGenerateKeyDerivation(t *testing.T) {
 	}
 }
 
-var testThrowawayAddress = FromBase58("42ecNLuoGtn1qC9SPSD9FPMNfsv35RE66Eu8WJJtyEHKfEsEiALVVp7GBCeAYFb7PHcSZmz9sDUtRMnKk2as1KfuLuTQJ3i")
+// Original Monero test-vector keys, sourced as raw keys (FromBase58 now rejects
+// non-XKR prefixes). The signature-verification crypto below is coin-agnostic.
+var testThrowawayAddress = addrFromHexKeys("1b125c784703e704f7b61ff1e283d279ce52d244832f7b53186ba888aaced6e4", "9dd10979a7568c5abb0a26387aca34d3e2f5e62947eab27c3e7b84fc3909d8b0")
 var signatureMessage = []byte("test_message")
 var signatureMessage2 = []byte("test_message2")
 

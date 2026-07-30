@@ -14,9 +14,22 @@ import (
 
 var privateKey = new(curve25519.Scalar)
 
-var testAddress = FromBase58("42HEEF3NM9cHkJoPpDhNyJHuZ6DFhdtymCohF9CwP5KPM1Mp3eH2RVXCPRrxe4iWRogT7299R8PP7drGvThE8bHmRDq1qWp")
-var testAddress2 = FromBase58("4AQ3YkqG2XdWsPHEgrDGdyQLq1qMMGFqWTFJfrVQW99qPmCzZKvJqzxgf5342KC17o9bchfJcUzLhVW9QgNKTYUBLg876Gt")
-var testAddress3 = FromBase58("47Eqp7fsvVnPPSU4rsXrKJhyAme6LhDRZDzFky9xWsWUS9pd6FPjJCMDCNX1NnNiDzTwfbAgGMk2N6A1aucNcrkhLffta1p")
+// addrFromHexKeys builds an Address directly from raw spend/view public keys.
+// The derivation/sort crypto below is coin-agnostic, so we keep the original
+// Monero test-vector keys (which FromBase58 now rejects as non-XKR prefixes)
+// but source them as raw keys instead of base58 strings.
+func addrFromHexKeys(spendHex, viewHex string) *Address {
+	var spend, view curve25519.PublicKeyBytes
+	sb, _ := fasthex.DecodeString(spendHex)
+	vb, _ := fasthex.DecodeString(viewHex)
+	copy(spend[:], sb)
+	copy(view[:], vb)
+	return FromRawAddress(monero.MainNetwork, spend, view)
+}
+
+var testAddress = addrFromHexKeys("1157f98f3be6ab641f2e6627c8879565132d893dee19684693f008ec772c6a77", "9bf2cd4d46cb1e44139e68a740d4aaebdb458d8027e632dc4f23042418cc7cd6")
+var testAddress2 = addrFromHexKeys("e78d2a4bbed50cb292bffbd384aa0c8b8d4693bbf5470d9ceb199f539cd1d888", "1612429c337399ed17076ef25685c23365a37fc4cb3502aa67c26d43d28614ae")
+var testAddress3 = addrFromHexKeys("9433189d2d7fa985d7a87d6873a4b9f4ef26f48dd16c104da5235d2b38732d96", "5fdf9d22c2d6e648ea597cb74a92eda11426c9e923570b1ed2618e275985f2ae")
 
 var ephemeralPubKey, _ = fasthex.DecodeString("20efc1310db960b0e8d22c8b85b3414fcaa1ed9aab40cf757321dd6099a62d5e")
 

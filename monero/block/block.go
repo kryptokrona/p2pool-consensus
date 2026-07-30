@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"slices"
 
 	"git.gammaspectra.live/P2Pool/consensus/v5/monero"
 	"git.gammaspectra.live/P2Pool/consensus/v5/monero/crypto"
@@ -419,39 +418,14 @@ func (b *Block[T, MT]) powHashCN() (types.Hash, error) {
 	}
 }
 
-func (b *Block[T, MT]) PowHashWithError(hasher randomx.Hasher, f GetSeedByHeightFunc) (types.Hash, error) {
-	//not cached
-
-	if b.MinerTx().GenHeight() == 202612 {
-		// commit https://github.com/monero-project/monero/commit/c05489938f2735efe1539cfab77d28e4ef2baa48
-		// introduced a bug where every block on this height produced the same PoW hash.
-		// Specifically add mainnet/testnet/stressnet hashes to match, as by the time they reached that height the fix was in.
-		// see upstream fix on https://github.com/monero-project/monero/pull/10801
-		var varIntBuf [binary.MaxVarintLen64]byte
-
-		buf := b.HashingBlob(make([]byte, 0, b.HashingBlobBufferLength()))
-		h := crypto.Keccak256Var(varIntBuf[:binary.PutUvarint(varIntBuf[:], uint64(len(buf)))], buf)
-
-		if slices.Contains(knownHashesBlock202612[:], h) {
-			return powHashBlock202612, nil
-		}
-	}
-
-	if b.MajorVersion < monero.HardForkRandomX {
-		return b.powHashCN()
-	}
-
-	seed := f(b.MinerTx().GenHeight())
-	if seed == types.ZeroHash {
-		return types.ZeroHash, ErrNoSeed
-	}
-
-	if b.MajorVersion < monero.HardForkRandomXV2 {
-		return hasher.Hash(seed[:], b.HashingBlob(make([]byte, 0, b.HashingBlobBufferLength())))
-	}
-
-	//TODO: RandomX V2, commitment hash
-	return types.ZeroHash, ErrUnsupportedAlgorithm
+func (b *Block[T, MT]) PowHashWithError(hasher randomx.Hasher, _ GetSeedByHeightFunc) (types.Hash, error) {
+	// Kryptokrona (XKR) proof-of-work is CryptoNight-Turtle-Lite-v2 for every
+	// block version, computed over the block hashing blob via the injected
+	// hasher (turtleHasher; the RandomX seed key is ignored). None of Monero's
+	// version gating, RandomX seed handling, or the block-202612 PoW special
+	// case apply here — that special case would even mis-fire should XKR reach
+	// mainchain height 202612.
+	return hasher.Hash(nil, b.HashingBlob(make([]byte, 0, b.HashingBlobBufferLength())))
 }
 
 var powHashBlock202612 = types.MustHashFromString("84f64766475d51837ac9efbef1926486e58563c95a19fef4aec3254f03000000")

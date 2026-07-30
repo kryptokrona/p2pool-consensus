@@ -11,11 +11,27 @@ import (
 )
 
 type Address struct {
-	SpendPub    curve25519.PublicKeyBytes
-	ViewPub     curve25519.PublicKeyBytes
+	SpendPub curve25519.PublicKeyBytes
+	ViewPub  curve25519.PublicKeyBytes
+	// TypeNetwork is retained for API compatibility with the Monero-era
+	// interface (ToAddress(network uint8), BaseNetwork, ...). XKR does not use
+	// per-network prefixes, so decoded addresses are canonicalized to
+	// monero.MainNetwork and it no longer drives the base58 prefix.
 	TypeNetwork uint8
+	// Prefix is the actual XKR base58 varint prefix (PrefixSEKR / PrefixXKR).
+	// Zero means "unset" and is treated as PrefixDefault (SEKR) when encoding.
+	Prefix      uint64
 	hasChecksum bool
 	checksum    Checksum
+}
+
+// prefixOrDefault returns the address's XKR prefix, falling back to the default
+// SEKR prefix when unset.
+func (a *Address) prefixOrDefault() uint64 {
+	if a.Prefix == 0 {
+		return PrefixDefault
+	}
+	return a.Prefix
 }
 
 const ChecksumLength = 4
@@ -70,70 +86,59 @@ func (a *Address) ToPackedAddress() PackedAddress {
 	return NewPackedAddressFromBytes(a.SpendPub, a.ViewPub)
 }
 
+// parseRaw splits a base58-decoded XKR address blob
+// (prefix_varint || spend(32) || view(32) || checksum(4)) into its parts.
+// Returns nil on a bad/unknown prefix or wrong length.
+func parseRaw(raw []byte) (a *Address, keysEnd int) {
+	prefix, n, ok := decodePrefix(raw)
+	if !ok || !isKnownPrefix(prefix) {
+		return nil, 0
+	}
+	// varint prefix + spend(32) + view(32) + checksum(4)
+	keysEnd = n + curve25519.PublicKeySize*2
+	if len(raw) != keysEnd+ChecksumLength {
+		return nil, 0
+	}
+	a = &Address{
+		// XKR has no per-network prefixes; canonicalize to mainnet.
+		TypeNetwork: monero.MainNetwork,
+		Prefix:      prefix,
+	}
+	copy(a.SpendPub[:], raw[n:n+curve25519.PublicKeySize])
+	copy(a.ViewPub[:], raw[n+curve25519.PublicKeySize:keysEnd])
+	return a, keysEnd
+}
+
 func FromBase58(address string) *Address {
-	preAllocatedBuf := make([]byte, 0, 69)
+	preAllocatedBuf := make([]byte, 0, 72)
 	raw := base58.DecodeMoneroBase58PreAllocated(preAllocatedBuf, []byte(address))
 
-	if len(raw) != 69 {
+	a, keysEnd := parseRaw(raw)
+	if a == nil {
 		return nil
 	}
 
-	switch raw[0] {
-	case monero.MainNetwork, monero.TestNetwork, monero.StageNetwork:
-		fallthrough
-	case monero.SubAddressMainNetwork, monero.SubAddressTestNetwork, monero.SubAddressStageNetwork:
-		// allow
-		break
-	case monero.IntegratedMainNetwork, monero.IntegratedTestNetwork, monero.IntegratedStageNetwork:
-		fallthrough
-	default:
+	a.checksum = checksumHash(raw[:keysEnd])
+	a.hasChecksum = true
+
+	if !bytes.Equal(a.checksum[:], raw[keysEnd:]) {
 		return nil
 	}
-
-	a := &Address{
-		TypeNetwork: raw[0],
-		checksum:    checksumHash(raw[:65]),
-		hasChecksum: true,
-	}
-
-	if !bytes.Equal(a.checksum[:], raw[65:]) {
-		return nil
-	}
-
-	copy(a.SpendPub[:], raw[1:33])
-	copy(a.ViewPub[:], raw[33:65])
 
 	return a
 }
 
 func FromBase58NoChecksumCheck(address []byte) *Address {
-	preAllocatedBuf := make([]byte, 0, 69)
+	preAllocatedBuf := make([]byte, 0, 72)
 	raw := base58.DecodeMoneroBase58PreAllocated(preAllocatedBuf, address)
 
-	if len(raw) != 69 {
+	a, keysEnd := parseRaw(raw)
+	if a == nil {
 		return nil
 	}
 
-	switch raw[0] {
-	case monero.MainNetwork, monero.TestNetwork, monero.StageNetwork:
-		fallthrough
-	case monero.SubAddressMainNetwork, monero.SubAddressTestNetwork, monero.SubAddressStageNetwork:
-		// allow
-		break
-	case monero.IntegratedMainNetwork, monero.IntegratedTestNetwork, monero.IntegratedStageNetwork:
-		fallthrough
-	default:
-		return nil
-	}
-
-	a := &Address{
-		TypeNetwork: raw[0],
-	}
-	copy(a.checksum[:], raw[65:])
+	copy(a.checksum[:], raw[keysEnd:])
 	a.hasChecksum = true
-
-	copy(a.SpendPub[:], raw[1:33])
-	copy(a.ViewPub[:], raw[33:65])
 
 	return a
 }
@@ -145,29 +150,34 @@ func checksumHash(data []byte) (sum [ChecksumLength]byte) {
 	return sum
 }
 
-func FromRawAddress(typeNetwork uint8, spend, view curve25519.PublicKeyBytes) *Address {
-	var nice [69]byte
-	nice[0] = typeNetwork
-	copy(nice[1:], spend[:])
-	copy(nice[33:], view[:])
+// checksumPreimage builds the CryptoNote checksum preimage for XKR:
+// prefix_varint || spend(32) || view(32). The checksum is keccak256(preimage)[:4].
+func checksumPreimage(prefix uint64, spend, view *curve25519.PublicKeyBytes) []byte {
+	buf := make([]byte, 0, 4+curve25519.PublicKeySize*2)
+	buf = append(buf, encodePrefix(prefix)...)
+	buf = append(buf, spend[:]...)
+	buf = append(buf, view[:]...)
+	return buf
+}
 
-	return &Address{
-		TypeNetwork: nice[0],
-		checksum:    checksumHash(nice[:65]),
-		hasChecksum: true,
+func FromRawAddress(typeNetwork uint8, spend, view curve25519.PublicKeyBytes) *Address {
+	// typeNetwork is ignored for the base58 prefix (XKR uses a single fixed
+	// prefix on every network); we canonicalize to mainnet and default to SEKR.
+	a := &Address{
+		TypeNetwork: monero.MainNetwork,
+		Prefix:      PrefixDefault,
 		SpendPub:    spend,
 		ViewPub:     view,
+		hasChecksum: true,
 	}
+	a.checksum = checksumHash(checksumPreimage(a.Prefix, &spend, &view))
+	return a
 }
 
 func (a *Address) verifyChecksum() {
 	if !a.hasChecksum {
-		var nice [69]byte
-		nice[0] = a.TypeNetwork
-		copy(nice[1:], a.SpendPub[:])
-		copy(nice[1+curve25519.PublicKeySize:], a.ViewPub[:])
 		//this race is ok
-		a.checksum = checksumHash(nice[:65])
+		a.checksum = checksumHash(checksumPreimage(a.prefixOrDefault(), &a.SpendPub, &a.ViewPub))
 		a.hasChecksum = true
 	}
 }
@@ -198,16 +208,18 @@ func (a *Address) ValidAndTorsionFree() bool {
 
 func (a *Address) ToBase58() []byte {
 	a.verifyChecksum()
-	buf := make([]byte, 0, 95)
-	return base58.EncodeMoneroBase58PreAllocated(buf, []byte{a.TypeNetwork}, a.SpendPub[:], a.ViewPub[:], a.checksum[:])
+	buf := make([]byte, 0, 99)
+	return base58.EncodeMoneroBase58PreAllocated(buf, encodePrefix(a.prefixOrDefault()), a.SpendPub[:], a.ViewPub[:], a.checksum[:])
 }
 
 func (a *Address) MarshalJSON() ([]byte, error) {
-	a.verifyChecksum()
-	buf := make([]byte, 95+2)
-	buf[0] = '"'
-	base58.EncodeMoneroBase58PreAllocated(buf[1:1], []byte{a.TypeNetwork}, a.SpendPub[:], a.ViewPub[:], a.checksum[:])
-	buf[len(buf)-1] = '"'
+	// XKR addresses are variable length (98 chars for Xkr, 99 for SEKR), so
+	// build the quoted string from the encoded bytes rather than a fixed buffer.
+	b58 := a.ToBase58()
+	buf := make([]byte, 0, len(b58)+2)
+	buf = append(buf, '"')
+	buf = append(buf, b58...)
+	buf = append(buf, '"')
 	return buf, nil
 }
 
@@ -218,6 +230,7 @@ func (a *Address) UnmarshalJSON(b []byte) error {
 
 	if addr := FromBase58NoChecksumCheck(b[1 : len(b)-1]); addr != nil {
 		a.TypeNetwork = addr.TypeNetwork
+		a.Prefix = addr.Prefix
 		a.SpendPub = addr.SpendPub
 		a.ViewPub = addr.ViewPub
 		a.checksum = addr.checksum
